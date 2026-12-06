@@ -2,7 +2,7 @@
 
 This plugin allows Wordpress `?s=wordpress+cache` query strings to be redirected to pretty url format `/search/wordpress+cache/` which is a necessary step to enable [Wordpress Cache Enabler plugin's](https://wordpress.org/plugins/cache-enabler/) advanced Nginx caching configuration with [Centmin Mod 123.09beta01 and higher's Wordpress auto installer setup](https://blog.centminmod.com/2019/07/15/122/how-to-install-wordpress-on-centmin-mod-lemp-stack-guide/) as outlined [here](https://community.centminmod.com/threads/caching-search-results-with-standard-centminmod-install.20027/#post-85037).
 
-## What version 0.2.1 does
+## What version 0.2.2 does
 
 - **Redirect:** sends `/?s=term` searches to `/search/term/` with a 302, as 0.1 did.
 - **One spelling per term:** a `/search/` URL that spells a term another way gets a 301 to the `urlencode()`
@@ -11,13 +11,17 @@ This plugin allows Wordpress `?s=wordpress+cache` query strings to be redirected
 - **Search caching, off by default and bounded:** with Cache Enabler 1.6 and newer, no patch is needed.
   It uses Cache Enabler's `cache_enabler_exclude_search` filter, and is enabled in `wp-config.php` (see
   below).
-  - Only `/search/term/` pages are cached; a request that still carries `?s=` never is.
+  - Only `/search/term/` pages are cached: one path segment, in the `urlencode()` spelling. A request
+    that still carries `?s=` never is, and neither is a deeper path such as `/search/term/page/2/`.
   - Terms longer than 64 encoded bytes are not cached.
   - No new term is cached once 500 terms are.
 - **Fresh results:** clears the cached `/search/` pages when a post is published, updated or unpublished.
 
 Version 0.2 cached every search term by default. Anyone could then fill the disk with random terms: about
-92 KB per term in the test below. 0.2.1 makes search caching opt-in and bounded.
+92 KB per term in the test below. 0.2.1 made search caching opt-in and bounded, but WordPress also treats
+a path below a term, such as `/search/term/anything/`, as a search, and 0.2.1 cached those below an
+already cached term past both limits. 0.2.2 caches only the one-segment `/search/term/` path. If search
+caching is on, upgrade from 0.2 or 0.2.1.
 
 Cache Enabler plugin has 2 methods of doing caching:
 
@@ -70,7 +74,7 @@ wp plugin status pretty-search-url
 Plugin pretty-search-url details:
     Name: Pretty Search Url
     Status: Active
-    Version: 0.2.1
+    Version: 0.2.2
     Author: George Liu
     Description: Redirect search to pretty /search/ urls
 ```
@@ -107,6 +111,8 @@ define( 'PRETTY_SEARCH_URL_CACHE_MAX_TERMS', 500 );  // no new term is cached on
 - The term count is the number of entries in the site's `wp-content/cache/cache-enabler/<host>/search/`
   directory.
 - A term that is already cached keeps being cached, even at the limit.
+- Only the one-segment `/search/term/` path is cached. Search result pages after the first
+  (`/search/term/page/2/`) and any other deeper path render in PHP each time.
 - Publishing a post empties the directory, and so does Centmin Mod's daily Cache Enabler cron.
 - Searches beyond the limits still work; they render in PHP each time.
 
@@ -190,15 +196,17 @@ All with the two settings above.
 | Publishing a post | The cached `/search/` pages are deleted, and the next request shows the new post |
 | Cache Enabler 1.4.9 | The publish hook's clear call (`dir`) removes the `/search/` tree |
 
-0.2.1 limits, tested on the same site:
+0.2.2 limits, tested on the same site:
 
 | Request | Result |
 |---|---|
 | `/search/hello/` without `PRETTY_SEARCH_URL_CACHE` | Renders every time, nothing cached; the redirect and the 301 still work |
 | `/search/<64 characters>/` and `/search/<65 characters>/`, caching on | The first is cached; the second renders every time |
+| `/search/hello+world/` and `/search/caf%C3%A9/`, caching on | Cached |
 | Four new terms with `PRETTY_SEARCH_URL_CACHE_MAX_TERMS` set to 3 | The first three are cached; the fourth renders every time |
 | A cached term at the limit, its files deleted but its directory kept | Cached again on the next request |
 | Publishing a post at the limit | The search cache is emptied, and new terms are cached again |
+| `/search/t1/r1/`, `/search/t1/r2/` and `/search/t1/<65 characters>/`, with `t1` cached and `PRETTY_SEARCH_URL_CACHE_MAX_TERMS` set to 3 | Render every time; nothing is cached below `t1`. 0.2.1 cached all three |
 
 ## Cache Enabler 1.4.x and older (legacy, 2020)
 

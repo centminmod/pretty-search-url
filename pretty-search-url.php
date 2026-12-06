@@ -4,7 +4,7 @@ Plugin name: Pretty Search Url
 Description: Redirect search to pretty /search/ urls
 Author: George Liu
 Author URI: https://github.com/centminmod/pretty-search-url
-Version: 0.2.1
+Version: 0.2.2
 Released under the GNU General Public License (GPL)
 http://www.gnu.org/licenses/gpl.txt
 */
@@ -49,9 +49,10 @@ add_action( 'template_redirect', 'wpb_canonical_search_url', 9 );
 
 // Search page caching (Cache Enabler 1.6+) is off unless wp-config.php has
 //   define( 'PRETTY_SEARCH_URL_CACHE', true );
-// It is bounded so random search terms cannot fill the disk: only /search/term/ pages, never ?s=
-// requests; terms up to PRETTY_SEARCH_URL_CACHE_MAX_LENGTH encoded bytes (default 64); and no new
-// term once PRETTY_SEARCH_URL_CACHE_MAX_TERMS terms are cached (default 500).
+// It is bounded so random search terms cannot fill the disk: only /search/term/ pages (one path
+// segment, canonical spelling, no search result pagination), never ?s= requests; terms up to
+// PRETTY_SEARCH_URL_CACHE_MAX_LENGTH encoded bytes (default 64); and no new term once
+// PRETTY_SEARCH_URL_CACHE_MAX_TERMS terms are cached (default 500).
 function wpb_search_cache_allowed() {
   if ( ! defined( 'PRETTY_SEARCH_URL_CACHE' ) || ! PRETTY_SEARCH_URL_CACHE || isset( $_GET['s'] ) || ! defined( 'CACHE_ENABLER_CACHE_DIR' ) ) {
     return false;
@@ -60,11 +61,17 @@ function wpb_search_cache_allowed() {
   $max_terms  = defined( 'PRETTY_SEARCH_URL_CACHE_MAX_TERMS' ) ? (int) PRETTY_SEARCH_URL_CACHE_MAX_TERMS : 500;
   $path = (string) parse_url( $_SERVER['REQUEST_URI'], PHP_URL_PATH );
   $base = (string) parse_url( home_url( '/search/' ), PHP_URL_PATH );
-  if ( $max_terms < 1 || 0 !== strpos( $path, $base ) ) {
+  $term = get_query_var( 's' );
+  if ( $max_terms < 1 || ! is_string( $term ) || 0 !== strpos( $path, $base ) ) {
     return false;
   }
-  $seg = (string) strstr( substr( $path, strlen( $base ) ) . '/', '/', true );
-  if ( '' === $seg || '.' === $seg || '..' === $seg || strlen( $seg ) > $max_length ) {
+  // exactly /search/<term>/ with the term in its urlencode() spelling: one path segment, so
+  // /search/<cached term>/<anything>/ (also a search page) can't add pages under a cached term
+  if ( ! preg_match( '#^([^/]+)/?$#', substr( $path, strlen( $base ) ), $m ) ) {
+    return false;
+  }
+  $seg = $m[1];
+  if ( '.' === $seg || '..' === $seg || strlen( $seg ) > $max_length || $seg !== urlencode( $term ) ) {
     return false;
   }
   // the directory Cache Enabler writes search pages to: the request host as Cache Enabler sees it, then the path
