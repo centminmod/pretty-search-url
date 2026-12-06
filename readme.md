@@ -2,6 +2,16 @@
 
 This plugin allows Wordpress `?s=wordpress+cache` query strings to be redirected to pretty url format `/search/wordpress+cache/` which is a necessary step to enable [Wordpress Cache Enabler plugin's](https://wordpress.org/plugins/cache-enabler/) advanced Nginx caching configuration with [Centmin Mod 123.09beta01 and higher's Wordpress auto installer setup](https://blog.centminmod.com/2019/07/15/122/how-to-install-wordpress-on-centmin-mod-lemp-stack-guide/) as outlined [here](https://community.centminmod.com/threads/caching-search-results-with-standard-centminmod-install.20027/#post-85037).
 
+## What version 0.2 does
+
+- **Redirect:** sends `/?s=term` searches to `/search/term/` with a 302, as 0.1 did.
+- **One spelling per term:** a `/search/` URL that spells a term another way gets a 301 to the `urlencode()`
+  spelling, so each term has one cached page. That covers `%20` for a space, lowercase hex, and an
+  unencoded `*`.
+- **Search caching without a patch:** lets Cache Enabler 1.6 and newer cache `/search/term/` pages through
+  its `cache_enabler_exclude_search` filter. A request that still carries `?s=` is never cached.
+- **Fresh results:** clears the cached `/search/` pages when a post is published, updated or unpublished.
+
 Cache Enabler plugin has 2 methods of doing caching:
 
 1. The default way for non-Centmin Mod LEMP stack plugin installs relies on Cache Enabler doing at PHP process level both cached file generation on requests and also doing the caching logic - determining if a request has an associated cached HTML page generated and whether to serve that cached HTML page or whether to bypass cache and grab the request from backend PHP/MySQL.
@@ -23,7 +33,7 @@ cd /home/nginx/domains/$domain/public/wp-content/plugins/
 mkdir -p pretty-search-url
 wget -O /home/nginx/domains/$domain/public/wp-content/plugins/pretty-search-url/pretty-search-url.php https://github.com/centminmod/pretty-search-url/raw/master/pretty-search-url.php
 wget -O /home/nginx/domains/$domain/public/wp-content/plugins/pretty-search-url/index.html https://github.com/centminmod/pretty-search-url/raw/master/index.html
-wget -O /home/nginx/domains/$domain/public/wp-content/plugins/pretty-search-url/readme.md https://github.com/centminmod/pretty-search-url/blob/master/readme.md
+wget -O /home/nginx/domains/$domain/public/wp-content/plugins/pretty-search-url/readme.md https://github.com/centminmod/pretty-search-url/raw/master/readme.md
 #wget -O /home/nginx/domains/$domain/public/wp-content/plugins/pretty-search-url/LICENSE https://github.com/centminmod/pretty-search-url/raw/master/LICENSE
 chown -R nginx:nginx /home/nginx/domains/$domain/public/wp-content/plugins/pretty-search-url
 ls -lah /home/nginx/domains/$domain/public/wp-content/plugins/pretty-search-url
@@ -53,7 +63,7 @@ wp plugin status pretty-search-url
 Plugin pretty-search-url details:
     Name: Pretty Search Url
     Status: Active
-    Version: 0.1
+    Version: 0.2
     Author: George Liu
     Description: Redirect search to pretty /search/ urls
 ```
@@ -69,7 +79,93 @@ Plugin 'pretty-search-url' deactivated.
 Success: Deactivated 1 of 1 plugins.
 ```
 
-# Example Enabling Wordpress Search Caching With Cache Enabler
+# Enabling WordPress search caching with Cache Enabler
+
+## Cache Enabler 1.6 and newer
+
+Cache Enabler 1.6 added the `cache_enabler_exclude_search` filter that
+[issue 83](https://github.com/keycdn/cache-enabler/issues/83) asked for, so no Cache Enabler patch is needed.
+Version 0.2 uses that filter to cache `/search/term/` pages, but never a request that still has `?s=`.
+
+Tested on 2026-12-06 with:
+- Cache Enabler 1.8.17 and WordPress 7.1.5;
+- Centmin Mod 141.00beta01, on a centmin.sh menu option 22 Cache Enabler site where nginx serves the cached
+  files.
+
+Set these two as well. Without them, a search URL that also has a tracking parameter can be cached as a
+normal page, or be served one.
+
+1. **Cache Enabler query string exclusion.** Cache Enabler 1.8.17's built-in rule only checks the first
+   query parameter, so `?utm_source=x&s=hello` counts as tracking only. In **Settings → Cache Enabler →
+   Exclusions → Query strings**, set:
+
+   ```
+   /(?:^|&)(?!(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=|&|$))[^&]/
+   ```
+
+   It excludes any query with a parameter outside Cache Enabler's own tracking list, wherever that
+   parameter appears. From SSH:
+
+   ```
+   domain=domain.com
+   cd /home/nginx/domains/$domain/public
+   wp option patch update cache_enabler excluded_query_strings '/(?:^|&)(?!(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=|&|$))[^&]/'
+   systemctl reload php-fpm
+   ```
+
+2. **Centmin Mod nginx tracking map.** `$q_ignorearg` in `/usr/local/nginx/conf/wpcacheenabler_map.conf`
+   matches substrings such as `utm`, `ref` and `_ga`. So `/?s=refund` and `/?utm_source=x&s=hello` get the
+   cached page for their path. Replace its entries with one anchored regex, which is 1 only when every
+   parameter is a tracking parameter:
+
+   ```
+   map $args $q_ignorearg {
+     default 0;
+     "~^(?:(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=[^&]*)?(?:&|$))+$" 1;
+   }
+   ```
+
+   Then run `nginx -t && nginx -s reload`. Notes:
+   - The map is shared by every Cache Enabler site on the server.
+   - centmin.sh menu option 22 rewrites this file each time it sets up a WordPress site, whatever the cache
+     method, so check it after each new site.
+   - The test ran this regex for one site, under a different variable name.
+
+## nginx redirect for `/?s=` searches (optional)
+
+WordPress search forms submit to the home page, so nginx can do the `/?s=term` redirect without PHP. On
+Centmin Mod, put this in a file included in the HTTPS vhost's `server {}` block, after the
+`wpcacheenabler_*.conf` include:
+
+```
+set $psu_srch "$request_method $uri?$args";
+if ($psu_srch ~ "^(?:GET|HEAD) /\?(?:.*&)?s=([^&]+)") {
+  return 302 $scheme://$host/search/$1/;
+}
+```
+
+- **It only matches `/`.** Keep the plugin active for searches on other paths.
+- **Spellings:** nginx passes the term through as sent. A `%20`, lowercase-hex or `*` spelling takes one more
+  301 from the plugin to reach its cached page.
+- **Speed:** h2load over TLS on loopback, single runs on one test server. The nginx redirect did 151,891
+  requests/s at `-c 32`; the plugin's PHP redirect did 683.68 requests/s at `-c 16`.
+
+## Test results (2026-12-06)
+
+All with the two settings above.
+
+| Request | Result |
+|---|---|
+| `/category/uncategorized/?utm_source=x&s=hello`, plugin inactive | Renders every time and is not cached. The category page stays correct. Before the fixes, it was cached as the category page and showed "Search Results for hello" to every visitor |
+| The same, plugin active | 302 to `/search/hello/`. Before: the cached category page, with no redirect |
+| `/?s=refund` with `/` cached | Search results, or the nginx 302. Before: the cached home page |
+| `?utm_source=x`, `?utm_source=x&utm_medium=y`, `?ref=abc` | Still served from the cache |
+| `/search/hello/` | Rendered once, then served by nginx |
+| `/search/hello%20world/`, `/search/caf%c3%a9/`, `/search/a*b/` | 301 to `hello+world`, `caf%C3%A9` and `a%2Ab`; one cached file per term |
+| Publishing a post | The cached `/search/` pages are deleted, and the next request shows the new post |
+| Cache Enabler 1.4.9 | The publish hook's clear call (`dir`) removes the `/search/` tree |
+
+## Cache Enabler 1.4.x and older (legacy, 2020)
 
 Wordpress Cache Enabler plugin's advanced Nginx caching configuration with Centmin Mod 123.09beta01 and higher's Wordpress auto installer's Cache Enabler setup as outlined [here](https://community.centminmod.com/threads/caching-search-results-with-standard-centminmod-install.20027/#post-85037) after installing the Pretty Search Url plugin and making the following changes to KeyCDN's Cache Enabler's `cache_enabler.class.php` file to remove `is_search()` cache exclusion:
 
@@ -87,7 +183,13 @@ diff -u cache_enabler.class.php-orig cache_enabler.class.php-removesearch
          }
 ```
 
-I've posted an issue request on Cache Enabler's Github repo at https://github.com/keycdn/cache-enabler/issues/83 to add support for toggling Wordpress search cache exclusion at the WP admin dashboard level so that we don't need to do the above modifications. Fingers crossed :)
+I've posted an issue request on Cache Enabler's Github repo at https://github.com/keycdn/cache-enabler/issues/83 to add support for toggling Wordpress search cache exclusion at the WP admin dashboard level so that we don't need to do the above modifications. Fingers crossed :) Cache Enabler 1.6 added it as the `cache_enabler_exclude_search` filter, which version 0.2 uses.
+
+The 2020 nginx config below is kept for reference. Prefer the rule above, because this config has three
+problems:
+- `if ($args ~* s=(.*))` also matches other parameters that end in `s`, such as `?ids=5`.
+- It copies the rest of the query string into the cached path.
+- It uses `index.html` file names, while Cache Enabler 1.4.9 and later write `https-index.html`.
 
 Then in `/usr/local/nginx/conf/wpincludes/cache-enabler.domain.com/wpcacheenabler_cache-enabler.domain.com.conf` where domain of wordpress site = `cache-enabler.domain.com` is generated by centmin.sh menu option 22, reassigning $cache_uri with `/search/wordpres+cache` by changing parts of includes above the initial `set $cache_enabler_uri` to
 
@@ -365,10 +467,10 @@ Remove Cache Enabler's cached files every day at 11:16pm (every 24hrs).
 16 23 * * * echo "cache-enabler.domain.com cacheenabler cron"; sleep 174s ; rm -rf /home/nginx/domains/cache-enabler.domain.com/public/wp-content/cache/cache-enabler/* > /dev/null 2>&1
 ```
 
-With above `/search/` caching modifications, you could setup a separate `/search/` cache invalidation cronjob which can have a shorter or longer interval than default Cache Enabler cache time.
+With above `/search/` caching modifications, you could setup a separate `/search/` cache invalidation cronjob which can have a shorter or longer interval than default Cache Enabler cache time. Version 0.2 already clears `/search/` when a post is published; a cronjob still limits how many cached search terms pile up between posts.
 
 For example delete `/search/` cached files every 5 minutes
 
 ```
-*/5 * * * * echo "cache-enabler.domain.com cacheenabler search cron"; sleep 14s ; rm -rf /home/nginx/domains/cache-enabler.domain.com/public/wp-content/cache/cache-enabler/search/* > /dev/null 2>&1
+*/5 * * * * echo "cache-enabler.domain.com cacheenabler search cron"; sleep 14s ; rm -rf /home/nginx/domains/cache-enabler.domain.com/public/wp-content/cache/cache-enabler/cache-enabler.domain.com/search/* > /dev/null 2>&1
 ```
